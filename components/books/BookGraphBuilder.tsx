@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { Network, Play, Pause, RotateCcw, ExternalLink } from 'lucide-react'
+import { Network, Play, Pause, RotateCcw, ExternalLink, RefreshCw } from 'lucide-react'
 
 interface Status { total: number; processed: number; remaining: number; concepts: number; groq?: boolean; added?: number }
 
@@ -41,8 +41,15 @@ export default function BookGraphBuilder() {
     if (res.ok) { setStatus(s => ({ ...s, ...d })); setLog([]) } else setError(d.error)
   }
 
+  const refresh = async () => {
+    if (!confirm('依 Notion 上更新過的書籍摘要，重新為每本書抽出概念？\n處理期間現有圖譜會保留，處理到哪本就更新哪本。')) return
+    const res = await fetch('/api/book-graph', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'refresh' }) })
+    const d = await res.json()
+    if (res.ok) { setStatus(s => ({ ...s, ...d })); setLog([]); run() } else setError(d.error)
+  }
+
   const pct = status && status.total ? Math.round((status.processed / status.total) * 100) : 0
-  const mins = status ? Math.max(1, Math.ceil(status.remaining / 12 * 20 / 60)) : 0
+  const mins = status ? Math.max(1, Math.ceil(status.remaining / 10 * 25 / 60)) : 0
 
   return (
     <div className="bg-white rounded-xl border border-neutral-200 p-5 mb-8">
@@ -51,7 +58,7 @@ export default function BookGraphBuilder() {
         <div className="flex-1 min-w-[240px]">
           <h2 className="text-lg font-bold text-neutral-900">知識圖譜</h2>
           <p className="text-sm text-neutral-500 mt-0.5">
-            AI 為每本書抽出 3–5 個核心概念，共用概念的書在圖譜上會連在一起。使用免費的 Groq，已處理的書不會重複處理。
+            AI 依 Notion 書籍摘要為每本書抽出 3–5 個核心概念，共用概念的書在圖譜上會連在一起。使用免費的 Groq，已處理的書不會重複處理。
           </p>
         </div>
         <Link href="/knowledge/graph" target="_blank" className="text-sm font-semibold text-[var(--accent)] inline-flex items-center gap-1 hover:underline">
@@ -89,6 +96,11 @@ export default function BookGraphBuilder() {
                   style={{ background: 'var(--accent)' }}>
             <Play className="h-4 w-4" />
             {status && status.processed > 0 ? (status.remaining ? `繼續處理剩下 ${status.remaining} 本（約 ${mins} 分鐘）` : '已全部處理完成') : `建立知識圖譜（約 ${mins} 分鐘）`}
+          </button>
+        )}
+        {!running && status && status.processed > 0 && (
+          <button onClick={refresh} className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-sm font-semibold text-[var(--accent)] hover:bg-neutral-100">
+            <RefreshCw className="h-4 w-4" /> 依新摘要更新
           </button>
         )}
         {!running && status && status.processed > 0 && (

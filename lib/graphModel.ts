@@ -109,3 +109,42 @@ export function topConcepts(books: GraphBook[], limit = 20) {
     .sort((a, b) => b.n - a.n || a.label.localeCompare(b.label))
     .slice(0, limit)
 }
+
+/**
+ * 只保留某個節點周圍的網路（聚焦模式）：
+ * 書 → 它的概念 → 共用這些概念的書；概念 → 提到它的書 → 這些書的其他共用概念。
+ */
+export function egoGraph(g: { nodes: GNode[]; links: GLink[] }, centerId: string, maxBooks = 18) {
+  const id = (x: string | GNode) => (typeof x === 'string' ? x : x.id)
+  const adj = new Map<string, Set<string>>()
+  g.links.forEach(l => {
+    const s = id(l.source), t = id(l.target)
+    if (!adj.has(s)) adj.set(s, new Set()); if (!adj.has(t)) adj.set(t, new Set())
+    adj.get(s)!.add(t); adj.get(t)!.add(s)
+  })
+  if (!adj.has(centerId)) return null
+  const keep = new Set<string>([centerId])
+  const ring1 = [...adj.get(centerId)!]
+  ring1.forEach(n => keep.add(n))
+  const isConcept = centerId.startsWith('c:')
+  // 第二圈：書的話加上相關書；概念的話加上被至少 2 本相關書共用的概念（避免太雜）
+  if (!isConcept) {
+    // 只留共用概念最多的前幾本書，避免熱門概念把整張圖拉進來
+    const shared = new Map<string, number>()
+    ring1.forEach(c => adj.get(c)!.forEach(b => { if (b !== centerId) shared.set(b, (shared.get(b) || 0) + 1) }))
+    ;[...shared.entries()].sort((a, b) => b[1] - a[1]).slice(0, maxBooks).forEach(([b]) => keep.add(b))
+  } else {
+    const count = new Map<string, number>()
+    ring1.forEach(b => adj.get(b)!.forEach(c => { if (c !== centerId) count.set(c, (count.get(c) || 0) + 1) }))
+    count.forEach((n, c) => { if (n >= 2) keep.add(c) })
+  }
+  const nodes = g.nodes.filter(n => keep.has(n.id))
+  const links = g.links.filter(l => {
+    const s = id(l.source), t = id(l.target)
+    if (!keep.has(s) || !keep.has(t)) return false
+    // 書本中心：只畫「中心書」與「中心書的概念」相關的線
+    if (!isConcept) return s === centerId || ring1.includes(t)
+    return true
+  })
+  return { nodes, links }
+}

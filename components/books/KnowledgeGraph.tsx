@@ -2,10 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { Search, X, Maximize2, BookOpen, Sparkles, Waypoints } from 'lucide-react'
+import { Search, X, Maximize2, BookOpen, Sparkles, Waypoints, Plus, Minus, ArrowLeft, Focus, Network } from 'lucide-react'
 import type { GraphBook } from '@/lib/bookGraph'
 import {
-  buildGraph, categories, relatedBooks, coConcepts, bridgeBooks, topConcepts, conceptIndex,
+  buildGraph, categories, relatedBooks, coConcepts, bridgeBooks, topConcepts, conceptIndex, egoGraph,
   type GNode, type GLink,
 } from '@/lib/graphModel'
 import StarRating from '@/components/books/StarRating'
@@ -23,27 +23,37 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
   const [minShared, setMinShared] = useState(2)
   const [q, setQ] = useState('')
   const [zoom, setZoom] = useState(1)
+  const [history, setHistory] = useState<Sel[]>([])
+  const [focusOnly, setFocusOnly] = useState(true)
+  const [cFilter, setCFilter] = useState('')
+  const [allConcepts, setAllConcepts] = useState(false)
 
   const cats = useMemo(() => categories(books), [books])
   const graph = useMemo(() => buildGraph(books, cats, { minShared, hiddenCats }), [books, cats, minShared, hiddenCats])
   const idx = useMemo(() => conceptIndex(books), [books])
   const bookById = useMemo(() => new Map(books.map(b => [b.id, b])), [books])
   const tops = useMemo(() => topConcepts(books, 16), [books])
+  const conceptList = useMemo(() => topConcepts(books, 100000), [books])
   const bridges = useMemo(() => bridgeBooks(books, 6), [books])
+
+  const selId = sel ? (sel.kind === 'book' ? `b:${sel.id}` : `c:${sel.key}`) : null
+  // 聚焦模式：只畫選取節點周圍的網路，畫面自動縮放到剛好
+  const ego = useMemo(() => (selId ? egoGraph(graph, selId) : null), [graph, selId])
+  const focused = !!(focusOnly && ego)
+  const view = focused ? ego! : graph
 
   // 相鄰節點（highlight 用）
   const neighbors = useMemo(() => {
     const m = new Map<string, Set<string>>()
-    graph.links.forEach(l => {
+    view.links.forEach(l => {
       const s = nid(l.source), t = nid(l.target)
       if (!m.has(s)) m.set(s, new Set()); if (!m.has(t)) m.set(t, new Set())
       m.get(s)!.add(t); m.get(t)!.add(s)
     })
     return m
-  }, [graph])
+  }, [view])
 
-  const selId = sel ? (sel.kind === 'book' ? `b:${sel.id}` : `c:${sel.key}`) : null
-  const focus = hover || selId
+  const focus = hover || (focused ? null : selId)
   const focusSet = useMemo(() => {
     if (!focus) return null
     const s = new Set<string>([focus, ...(neighbors.get(focus) || [])])
@@ -56,10 +66,10 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
 
   const hoverRef = useRef<string | null>(null)
   const fitted = useRef(false)
-  const graphRef = useRef(graph)
-  graphRef.current = graph
-  const state = useRef({ focusSet, selId, labelConcepts })
-  state.current = { focusSet, selId, labelConcepts }
+  const graphRef = useRef(view)
+  graphRef.current = view
+  const state = useRef({ focusSet, selId, labelConcepts, allLabels: false, focused: false })
+  state.current = { focusSet, selId, labelConcepts, allLabels: view.nodes.length <= 45, focused }
 
   /* ── 建立畫布（只做一次） ── */
   useEffect(() => {
@@ -82,7 +92,7 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
           return f && f.has(nid(l.source)) && f.has(nid(l.target)) ? 1.6 : 0.6
         })
         .nodeCanvasObject((node: any, ctx: CanvasRenderingContext2D, scale: number) => {
-          const { focusSet: f, selId: s, labelConcepts: lc } = state.current
+          const { focusSet: f, selId: s, labelConcepts: lc, allLabels } = state.current
           const dim = f && !f.has(node.id)
           const isC = node.kind === 'concept'
           const r = isC ? 3 + Math.sqrt(node.deg) * 1.7 : 4.5
@@ -98,9 +108,9 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
             ctx.beginPath(); ctx.arc(node.x, node.y, r + 3, 0, 2 * Math.PI)
             ctx.strokeStyle = '#0071e3'; ctx.lineWidth = 2 / scale + 0.6; ctx.stroke()
           }
-          const showLabel = (f && f.has(node.id)) || (isC && (lc.has(node.id) || scale > 1.6)) || (!isC && scale > 3.2)
+          const showLabel = allLabels || node.id === s || (state.current.focused && isC) || (f && f.has(node.id)) || (isC && (lc.has(node.id) || scale > 1.4)) || (!isC && scale > 2.6)
           if (showLabel && !dim) {
-            const fs = (isC ? 12 : 11) / scale
+            const fs = (isC ? 13 : 11.5) / scale
             ctx.font = `${isC ? 700 : 500} ${fs}px "Noto Sans TC", system-ui, sans-serif`
             ctx.textAlign = 'center'; ctx.textBaseline = 'top'
             const text = node.label.length > 18 ? node.label.slice(0, 17) + '…' : node.label
@@ -117,12 +127,14 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
         })
         .onNodeHover((n: any) => { hoverRef.current = n ? n.id : null; setHover(n ? n.id : null); if (box.current) box.current.style.cursor = n ? 'pointer' : 'grab' })
         .onNodeClick((n: any) => {
-          setSel(n.kind === 'book' ? { kind: 'book', id: n.id.slice(2) } : { kind: 'concept', key: n.id.slice(2) })
+          selectRef.current(n.kind === 'book' ? { kind: 'book', id: n.id.slice(2) } : { kind: 'concept', key: n.id.slice(2) }, n.id)
         })
-        .onBackgroundClick(() => setSel(null))
-        .onZoomEnd(({ k }: { k: number }) => setZoom(k))
+        .onBackgroundClick(() => { if (!state.current.focused) setSel(null) })
+        .onZoom(({ k }: { k: number }) => setZoom(k))
         .cooldownTicks(200)
-        .onEngineStop(() => { if (!fitted.current) { fitted.current = true; g.zoomToFit(500, 40) } })
+        .minZoom(0.3)
+        .maxZoom(12)
+        .onEngineStop(() => { if (!fitted.current) { fitted.current = true; g.zoomToFit(500, 80) } })
       g.d3Force('charge')?.strength(-38)
       g.d3Force('link')?.distance(26)
       fg.current = g
@@ -135,23 +147,53 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
   }, [])
 
 
-  /* ── 資料變更（篩選） ── */
+  /* ── 資料變更（篩選、聚焦） ── */
   useEffect(() => {
     if (!fg.current) return
     fitted.current = false
-    fg.current.graphData(cloneGraph(graph))
-  }, [graph])
+    fg.current.graphData(cloneGraph(view, focused ? selId : null))
+  }, [view])
 
+  /* ── 鍵盤：Esc 返回上一層 ── */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return
+      if (e.key === 'Escape') back()
+      if (e.key === '+' || e.key === '=') zoomBy(1.5)
+      if (e.key === '-') zoomBy(1 / 1.5)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+
+  const zoomBy = (f: number) => { const g = fg.current; if (g) g.zoom(Math.min(12, Math.max(0.3, g.zoom() * f)), 300) }
+  const fit = () => fg.current?.zoomToFit(500, 80)
 
   const focusNode = (id: string) => {
     const g = fg.current
     if (!g) return
     const node = g.graphData().nodes.find((n: any) => n.id === id)
-    if (node && node.x != null) { g.centerAt(node.x, node.y, 700); g.zoom(Math.max(zoom, 2.6), 700) }
+    if (node && node.x != null) { g.centerAt(node.x, node.y, 600); g.zoom(Math.max(g.zoom(), 2.2), 600) }
   }
 
-  const pickBook = (id: string) => { setSel({ kind: 'book', id }); focusNode(`b:${id}`) }
-  const pickConcept = (label: string) => { const k = label.trim().toLowerCase(); setSel({ kind: 'concept', key: k }); focusNode(`c:${k}`) }
+  /** 選取節點：記錄上一步，聚焦模式會自動縮放；非聚焦模式則移到該節點 */
+  const select = (next: Sel, nodeId?: string) => {
+    if (sel) setHistory(h => [...h, sel].slice(-20))
+    setSel(next)
+    if (!focusOnly && nodeId) focusNode(nodeId)
+  }
+  const selectRef = useRef(select)
+  selectRef.current = select
+  const back = () => {
+    if (!history.length) { setSel(null); return }
+    setSel(history[history.length - 1])
+    setHistory(history.slice(0, -1))
+  }
+  const clearSel = () => { setSel(null); setHistory([]) }
+
+  const pickBook = (id: string) => select({ kind: 'book', id }, `b:${id}`)
+  const pickConcept = (label: string) => { const k = label.trim().toLowerCase(); select({ kind: 'concept', key: k }, `c:${k}`) }
 
   // 搜尋建議
   const suggestions = useMemo(() => {
@@ -179,7 +221,11 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
         {/* 搜尋 */}
         <div className="kg-search">
           <Search className="h-4 w-4 text-neutral-400" />
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜尋書名或概念…" />
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="搜尋書名或概念…"
+            onKeyDown={e => {
+              if (e.key === 'Enter' && suggestions[0]) { const s0 = suggestions[0]; setQ(''); s0.type === 'book' ? pickBook(s0.key) : pickConcept(s0.label) }
+              if (e.key === 'Escape') setQ('')
+            }} />
           {q && <button onClick={() => setQ('')} aria-label="清除"><X className="h-4 w-4 text-neutral-400" /></button>}
           {suggestions.length > 0 && (
             <div className="kg-suggest">
@@ -202,8 +248,27 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
               {[2, 3, 4, 5].map(n => <option key={n} value={n}>{n} 本</option>)}
             </select>
           </label>
-          <button onClick={() => fg.current?.zoomToFit(600, 40)} title="顯示全部"><Maximize2 className="h-4 w-4" /></button>
         </div>
+
+        {/* 縮放 */}
+        <div className="kg-zoom">
+          <button onClick={() => zoomBy(1.5)} title="放大（+）" aria-label="放大"><Plus className="h-4 w-4" /></button>
+          <span>{Math.round(zoom * 100)}%</span>
+          <button onClick={() => zoomBy(1 / 1.5)} title="縮小（-）" aria-label="縮小"><Minus className="h-4 w-4" /></button>
+          <button onClick={fit} title="縮放到剛好" aria-label="縮放到剛好"><Maximize2 className="h-4 w-4" /></button>
+        </div>
+
+        {/* 目前聚焦 */}
+        {sel && (
+          <div className="kg-focus">
+            {history.length > 0 && <button onClick={back} title="上一個（Esc）" aria-label="上一個"><ArrowLeft className="h-4 w-4" /></button>}
+            <span className="kg-focus-name">{sel.kind === 'book' ? <BookOpen className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}{selBook?.title || selConcept?.label}</span>
+            <button className={focusOnly ? 'on' : ''} onClick={() => setFocusOnly(v => !v)} title={focusOnly ? '目前只顯示相關的書與概念' : '目前顯示整張圖'}>
+              {focusOnly ? <><Network className="h-3.5 w-3.5" />顯示全部</> : <><Focus className="h-3.5 w-3.5" />只看相關</>}
+            </button>
+            <button onClick={clearSel} title="取消選取" aria-label="取消選取"><X className="h-4 w-4" /></button>
+          </div>
+        )}
 
         {/* 圖例＝分類篩選 */}
         <div className="kg-legend">
@@ -220,7 +285,7 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
       <aside className="kg-side">
         {selBook ? (
           <div>
-            <button className="kg-close" onClick={() => setSel(null)} aria-label="關閉"><X className="h-4 w-4" /></button>
+            <SideNav canBack={history.length > 0} onBack={back} onClose={clearSel} />
             <div className="kg-kicker"><span className="dot" style={{ background: catColor.get(selBook.main) }} />{selBook.main}{selBook.sub ? ` · ${selBook.sub}` : ''}</div>
             <h2 className="kg-title">{selBook.title}</h2>
             <div className="flex items-center gap-3 text-sm text-neutral-500 mb-4">
@@ -249,7 +314,7 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
           </div>
         ) : selConcept ? (
           <div>
-            <button className="kg-close" onClick={() => setSel(null)} aria-label="關閉"><X className="h-4 w-4" /></button>
+            <SideNav canBack={history.length > 0} onBack={back} onClose={clearSel} />
             <div className="kg-kicker"><Sparkles className="h-3.5 w-3.5" /> 概念</div>
             <h2 className="kg-title">{selConcept.label}</h2>
             <p className="text-sm text-neutral-500 mb-4">
@@ -275,12 +340,41 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
             <div className="kg-kicker"><Waypoints className="h-3.5 w-3.5" /> 探索</div>
             <h2 className="kg-title">我的閱讀知識網</h2>
             <p className="text-sm text-neutral-500 mb-4 leading-relaxed">
-              {books.length} 本書、{[...idx.values()].filter(e => e.books.length >= 2).length} 個共用概念。點任一本書或概念，看它和哪些書相連；點分類可隱藏。
+              {books.length} 本書、{[...idx.values()].filter(e => e.books.length >= 2).length} 個共用概念。點任一本書或概念，圖會只留下相關的網路並自動縮放；用右下角 ＋／－ 或滑鼠滾輪縮放，Esc 回上一步。
             </p>
             <div className="kg-label">最常出現的概念</div>
             <div className="kg-chips">
               {tops.map(t => <button key={t.label} onClick={() => pickConcept(t.label)}>{t.label}<span>{t.n}</span></button>)}
             </div>
+            <div className="kg-label">所有概念（{conceptList.length}）</div>
+            <div className="kg-filter">
+              <Search className="h-3.5 w-3.5 text-neutral-400" />
+              <input value={cFilter} onChange={e => setCFilter(e.target.value)} placeholder="篩選概念，例如：統計、領導" />
+              {cFilter && <button onClick={() => setCFilter('')} aria-label="清除"><X className="h-3.5 w-3.5 text-neutral-400" /></button>}
+            </div>
+            {(() => {
+              const k = cFilter.trim().toLowerCase()
+              const list = k ? conceptList.filter(c => c.label.toLowerCase().includes(k)) : conceptList
+              const shown = k || allConcepts ? list : list.slice(0, 30)
+              return (
+                <>
+                  <div className="kg-clist">
+                    {shown.map(c => (
+                      <button key={c.label} onClick={() => pickConcept(c.label)}>
+                        <span className="truncate">{c.label}</span>
+                        <span className="kg-bar"><span style={{ width: `${Math.min(100, (c.n / (conceptList[0]?.n || 1)) * 100)}%` }} /></span>
+                        <span className="kg-cn">{c.n}</span>
+                      </button>
+                    ))}
+                    {k && list.length === 0 && <p className="text-sm text-neutral-400 py-2">沒有符合的概念。</p>}
+                  </div>
+                  {!k && list.length > 30 && (
+                    <button className="kg-more" onClick={() => setAllConcepts(v => !v)}>{allConcepts ? '收起' : `顯示全部 ${list.length} 個概念`}</button>
+                  )}
+                </>
+              )
+            })()}
+
             <div className="kg-label">跨領域橋樑書</div>
             <p className="text-xs text-neutral-400 -mt-1 mb-2">透過共用概念，連到最多其他分類的書</p>
             {bridges.map(x => (
@@ -303,6 +397,16 @@ export default function KnowledgeGraph({ books }: { books: GraphBook[] }) {
   )
 }
 
-function cloneGraph(g: { nodes: GNode[]; links: GLink[] }) {
-  return { nodes: g.nodes.map(n => ({ ...n })), links: g.links.map(l => ({ source: nid(l.source), target: nid(l.target) })) }
+function SideNav({ canBack, onBack, onClose }: { canBack: boolean; onBack: () => void; onClose: () => void }) {
+  return (
+    <div className="kg-nav">
+      {canBack ? <button onClick={onBack}><ArrowLeft className="h-4 w-4" />上一個</button> : <span />}
+      <button onClick={onClose} aria-label="關閉"><X className="h-4 w-4" /></button>
+    </div>
+  )
+}
+
+function cloneGraph(g: { nodes: GNode[]; links: GLink[] }, pin: string | null = null) {
+  // 聚焦時把選取的節點固定在正中央
+  return { nodes: g.nodes.map(n => (n.id === pin ? { ...n, fx: 0, fy: 0 } : { ...n })), links: g.links.map(l => ({ source: nid(l.source), target: nid(l.target) })) }
 }

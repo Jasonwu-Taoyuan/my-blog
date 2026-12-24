@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { revalidatePath } from 'next/cache'
 
 import { auth } from '@/auth'
-import { graphStatus, processNextBatch, resetGraph } from '@/lib/bookGraph'
+import { graphStatus, processNextBatch, refreshGraph, resetGraph } from '@/lib/bookGraph'
 import { groqConfigured, GroqError } from '@/lib/groq'
 
 export const dynamic = 'force-dynamic'
@@ -19,14 +19,14 @@ export async function GET() {
   }
 }
 
-/** action=next：處理下一批書；action=reset：清空重建 */
+/** action=next：處理下一批書；action=refresh：依新摘要重新處理（保留現有圖譜）；action=reset：清空重建 */
 export async function POST(request: NextRequest) {
   const session = await auth()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { action } = await request.json().catch(() => ({ action: 'next' }))
   try {
-    if (action === 'reset') {
-      await resetGraph()
+    if (action === 'reset' || action === 'refresh') {
+      if (action === 'reset') await resetGraph(); else await refreshGraph()
       revalidatePath('/knowledge/graph')
       return NextResponse.json({ ...(await graphStatus()), added: 0 })
     }

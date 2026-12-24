@@ -1,11 +1,42 @@
 /**
  * 讀書清單知識圖譜：用 AI 為每本書抽出核心概念，共用概念的書彼此相連。
  */
-import { fetchBooks, type Book } from '@/lib/notion'
+import { fetchBooks, fetchBookBlocks, type Book } from '@/lib/notion'
 import { prisma } from '@/lib/prisma'
 import { groqChat, extractJson } from '@/lib/groq'
 
-export const BATCH_SIZE = 12
+export const BATCH_SIZE = 10
+
+/**
+ * 從 Notion 頁面的「書籍摘要」抽出最能代表這本書的文字：
+ * 一句話核心、關鍵概念、獨到觀點（去掉作者、註、來源、借閱日期等雜訊）。
+ */
+export function summaryForGraph(lines: string[], max = 320): string {
+  const keep: string[] = []
+  let inConcepts = false
+  for (const raw of lines) {
+    const line = raw.replace(/\*\*/g, '').trim()
+    if (!line || /^#*\s*書籍摘要/.test(line)) continue
+    if (/^(註|來源|借閱日期|作者與背景|適合誰)/.test(line)) { inConcepts = false; continue }
+    if (/^一句話核心/.test(line) || /^獨到觀點/.test(line)) {
+      inConcepts = false
+      if (!/待查證/.test(line)) keep.push(line.replace(/^(一句話核心|獨到觀點)[：:]\s*/, ''))
+      continue
+    }
+    if (/^關鍵概念/.test(line)) { inConcepts = true; continue }
+    if (inConcepts) keep.push(line.replace(/^[-•・]\s*/, ''))
+  }
+  return keep.join('；').replace(/\s+/g, ' ').slice(0, max)
+}
+
+async function notionSummary(pageId: string): Promise<string> {
+  try {
+    const blocks = await fetchBookBlocks(pageId)
+    return summaryForGraph(blocks.map(b => b.content || ''))
+  } catch {
+    return ''
+  }
+}
 
 // 太廣泛、無法區分書的詞
 const STOP = new Set(['知識', '學習', '方法', '技巧', '管理', '入門', '思考', '能力', '成長', '概念', '理論',
@@ -51,7 +82,7 @@ export async function graphStatus() {
 
 export function buildPrompt(batch: { title: string; main: string; sub: string; note?: string }[], existing: string[]) {
   const list = batch.map((b, i) =>
-    `${i + 1}. 《${b.title}》（${[b.main, b.sub].filter(Boolean).join('／') || '未分類'}）${b.note ? ` 讀者摘要：${b.note}` : ''}`,
+    `${i + 1}. 《${b.title}》（${[b.main, b.sub].filter(Boolean).join('／') || '未分類'}）${b.note ? `\n   摘要：${b.note}` : ''}`,
   ).join('\n')
   return `你是知識圖譜專家。為下面每本書抽出 3-5 個「核心概念」，用來把不同的書連在一起。
 
@@ -60,7 +91,7 @@ export function buildPrompt(batch: { title: string; main: string; sub: string; n
 2. 每個概念 2-8 個繁體中文字；專有名詞可用英文（例如 Python、Excel、Power BI）
 3. 不要用書名、作者，也不要用太廣泛的詞（知識、學習、方法、技巧、管理、入門、思考、成長）
 4. 意思相同的概念請用同一個名稱${existing.length ? `；優先沿用這些已存在的概念：${existing.join('、')}` : ''}
-5. 依書名與分類判斷；不熟悉的書，依書名推論最可能的主題
+5. 有「摘要」時以摘要內容為主要依據，抽出摘要裡講到、別的書也可能談到的主題；沒有摘要才依書名與分類推論
 
 書單：
 ${list}
@@ -94,8 +125,16 @@ export async function processNextBatch() {
   if (!todo.length) return { ...(await graphStatus()), added: 0 }
 
   const reviews = await prisma.bookReview.findMany({ where: { notionId: { in: todo.map(b => b.id) } } })
-  const notes = new Map<string, string>(reviews.map((r: { notionId: string; summary: string | null; notes: string | null }) =>
+  const myNotes = new Map<string, string>(reviews.map((r: { notionId: string; summary: string | null; notes: string | null }) =>
     [r.notionId, String(r.summary || r.notes || '').replace(/\s+/g, ' ').slice(0, 120)]))
+  // Notion 上更新過的「書籍摘要」（依序讀取，避免超過 Notion API 速率限制）
+  const notes = new Map<string, string>()
+  for (const b of todo) {
+    const s = await notionSummary(b.id)
+    const mine = myNotes.get(b.id)
+    const text = [s, mine].filter(Boolean).join('；')
+    if (text) notes.set(b.id, text)
+  }
   const top = await prisma.bookConcept.groupBy({
     by: ['concept'], _count: { concept: true }, orderBy: { _count: { concept: 'desc' } }, take: 60,
   })
@@ -104,13 +143,15 @@ export async function processNextBatch() {
     todo.map(b => ({ title: b.title, main: b.mainCategory, sub: b.subCategory, note: notes.get(b.id) || undefined })),
     top.map((t: { concept: string }) => t.concept),
   )
-  const raw = await groqChat(prompt, 1500)
+  const raw = await groqChat(prompt, 1800)
   const concepts = parseConcepts(extractJson(raw), todo.length)
 
   let added = 0
   for (let i = 0; i < todo.length; i++) {
     const b = todo[i]
     if (concepts[i].length) {
+      // 重新處理時，用新的概念取代舊的
+      await prisma.bookConcept.deleteMany({ where: { notionId: b.id } })
       const r = await prisma.bookConcept.createMany({
         data: concepts[i].map(concept => ({ notionId: b.id, concept })), skipDuplicates: true,
       })
@@ -122,6 +163,11 @@ export async function processNextBatch() {
     })
   }
   return { ...(await graphStatus()), added }
+}
+
+/** 依新摘要更新：保留目前的圖譜，讓每本書重新處理一次（處理到哪本就換掉哪本的概念） */
+export async function refreshGraph() {
+  await prisma.bookGraphProcessed.deleteMany({})
 }
 
 export async function resetGraph() {
