@@ -7,6 +7,10 @@ export const metadata = {
   description: '去過的地方，一個一個標記下來',
 }
 
+function formatMonth(date: Date) {
+  return date.toLocaleDateString('zh-TW', { year: 'numeric', month: 'long' })
+}
+
 export default async function TravelPage() {
   const trips = await prisma.trip.findMany({
     orderBy: { visitedAt: 'desc' },
@@ -30,6 +34,10 @@ export default async function TravelPage() {
     return acc
   }, {})
 
+  // 照片多的國家排前面，其餘維持原順序
+  const photoCount = (list: typeof trips) => list.filter((trip) => trip.coverImageUrl).length
+  const countries = Object.entries(byCountry).sort(([, a], [, b]) => photoCount(b) - photoCount(a))
+
   return (
     <div className="container mx-auto px-4 py-12" style={{ maxWidth: 1100 }}>
       <div className="mb-4">
@@ -50,30 +58,54 @@ export default async function TravelPage() {
 
           <div>
             <h2 className="text-2xl font-bold text-neutral-900 tracking-tight mb-5">足跡列表</h2>
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {Object.entries(byCountry).map(([country, list]) => (
-                <div
-                  key={country}
-                  className="bg-white border border-neutral-200/70 rounded-2xl p-5 shadow-sm"
-                >
-                  <h3 className="font-semibold mb-3" style={{ color: 'var(--purple)' }}>{country}</h3>
-                  <ul className="space-y-2">
-                    {list.map((trip) => (
-                      <li key={trip.id} className="text-sm">
-                        <span className="text-neutral-900">{trip.placeName}</span>
-                        {trip.visitedAt && (
-                          <span className="text-neutral-400 ml-2">
-                            {new Date(trip.visitedAt).toLocaleDateString('zh-TW', {
-                              year: 'numeric',
-                              month: 'long',
-                            })}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+            <div className="space-y-6">
+              {countries.map(([country, list]) => {
+                const withPhoto = list.filter((trip) => trip.coverImageUrl)
+                const withoutPhoto = list.filter((trip) => !trip.coverImageUrl)
+
+                return (
+                  <section
+                    key={country}
+                    className="bg-white border border-neutral-200/70 rounded-2xl p-5 shadow-sm"
+                  >
+                    <h3 className="font-semibold mb-4" style={{ color: 'var(--purple)' }}>{country}</h3>
+
+                    {withPhoto.length > 0 && (
+                      <ul className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                        {withPhoto.map((trip) => (
+                          <li key={trip.id} className="text-sm">
+                            <a href={trip.coverImageUrl!} target="_blank" rel="noopener noreferrer" className="block">
+                              <img
+                                src={trip.coverImageUrl!}
+                                alt={trip.placeName}
+                                loading="lazy"
+                                className="w-full aspect-[4/3] object-cover rounded-xl bg-neutral-100 mb-2"
+                              />
+                              <span className="block text-neutral-900">{trip.placeName}</span>
+                            </a>
+                            {trip.visitedAt && (
+                              <span className="block text-neutral-400">{formatMonth(trip.visitedAt)}</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {withoutPhoto.length > 0 && (
+                      <ul className={`flex flex-wrap gap-x-5 gap-y-2 ${withPhoto.length > 0 ? 'mt-4' : ''}`}>
+                        {withoutPhoto.map((trip) => (
+                          <li key={trip.id} className="text-sm">
+                            <span className="text-neutral-900">{trip.placeName}</span>
+                            {trip.visitedAt && (
+                              <span className="text-neutral-400 ml-2">{formatMonth(trip.visitedAt)}</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                )
+              })}
             </div>
           </div>
         </>
