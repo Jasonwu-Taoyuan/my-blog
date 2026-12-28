@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { ArrowRight, ArrowUpRight, BookOpen, NotebookText, Sparkles, Waypoints } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, BookOpen, GraduationCap, NotebookText, Sparkles, Waypoints } from 'lucide-react'
 import { fetchBooks } from '@/lib/notion'
 import { prisma } from '@/lib/prisma'
 import { KNOWLEDGE_LEGACY_CATEGORIES } from '@/lib/categories'
@@ -27,6 +27,8 @@ export default async function KnowledgePage() {
   const articleCount = await prisma.post.count({
     where: { status: 'published', category: { in: KNOWLEDGE_LEGACY_CATEGORIES } },
   })
+
+  const learningSiteCount = await prisma.learningSite.count()
 
   const categories = [
     {
@@ -64,6 +66,15 @@ export default async function KnowledgePage() {
       count: '前往知識宮殿',
       color: 'var(--purple)',
       icon: <Sparkles size={22} />,
+    },
+    {
+      href: '/knowledge/learning-sites',
+      external: false,
+      name: '學習工具箱',
+      desc: 'Claude 製作的各學科學習、複習網站',
+      count: `${learningSiteCount} 個網站`,
+      color: 'var(--rose)',
+      icon: <GraduationCap size={22} />,
     },
   ]
 

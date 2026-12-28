@@ -123,3 +123,19 @@ model BookGraphProcessed {
   title       String
   processedAt DateTime @default(now())
 }
+
+// ── 學習工具箱 ───────────────────────────────────────────
+// Claude 製作的各學科學習/複習網站（Claude Artifact 外部連結）
+model LearningSite {
+  id            String   @id @default(cuid())
+  title         String
+  subject       String
+  description   String?
+  url           String
+  coverImageUrl String?
+  order         Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([subject])
+}
